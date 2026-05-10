@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Student Search Portal</title>
+  <style>
+    * { margin:0; padding:0; box-sizing:border-box; }
+    body { font-family:'Segoe UI',sans-serif; background:#0f172a; color:#e2e8f0; }
+    header { background:linear-gradient(135deg,#1e40af,#7c3aed); padding:30px; text-align:center; }
+    header h1 { font-size:2rem; color:white; }
+    header p { color:#bfdbfe; margin-top:5px; }
+    .search-box { max-width:800px; margin:30px auto; padding:0 20px; }
+    .search-row { display:flex; gap:10px; position:relative; }
+    .input-wrap { flex:1; position:relative; }
+    input[type=text] { width:100%; padding:12px 18px; border-radius:8px; border:2px solid #334155; background:#1e293b; color:white; font-size:16px; outline:none; }
+    input[type=text]:focus { border-color:#6366f1; }
+    button { padding:12px 24px; background:#6366f1; color:white; border:none; border-radius:8px; cursor:pointer; font-size:16px; font-weight:bold; }
+    button:hover { background:#4f46e5; }
+    .autocomplete-list { position:absolute; top:100%; left:0; right:0; background:#1e293b; border:1px solid #6366f1; border-radius:0 0 8px 8px; z-index:100; max-height:200px; overflow-y:auto; }
+    .autocomplete-list div { padding:10px 18px; cursor:pointer; color:#e2e8f0; font-size:15px; }
+    .autocomplete-list div:hover { background:#334155; }
+    .filters { display:flex; gap:10px; margin-top:12px; flex-wrap:wrap; }
+    select { padding:8px 14px; border-radius:6px; border:1px solid #334155; background:#1e293b; color:white; font-size:14px; }
+    .stats { max-width:800px; margin:10px auto; padding:0 20px; color:#94a3b8; font-size:14px; }
+    .results { max-width:800px; margin:0 auto; padding:0 20px 40px; }
+    .card { background:#1e293b; border:1px solid #334155; border-radius:12px; padding:20px; margin:12px 0; transition:border-color 0.2s; }
+    .card:hover { border-color:#6366f1; }
+    .card-top { display:flex; justify-content:space-between; align-items:center; }
+    .card h2 { font-size:1.2rem; color:#e2e8f0; }
+    .gpa-badge { background:#166534; color:#86efac; padding:4px 12px; border-radius:20px; font-weight:bold; }
+    .gpa-badge.mid { background:#78350f; color:#fcd34d; }
+    .gpa-badge.low { background:#7f1d1d; color:#fca5a5; }
+    .card-info { margin-top:10px; display:flex; gap:20px; flex-wrap:wrap; color:#94a3b8; font-size:14px; }
+    .dept-tag { background:#1e3a5f; color:#93c5fd; padding:3px 10px; border-radius:12px; font-size:13px; }
+    .facets { max-width:800px; margin:0 auto 10px; padding:0 20px; display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+    .facet-btn { padding:5px 14px; border-radius:20px; border:1px solid #334155; background:#1e293b; color:#94a3b8; cursor:pointer; font-size:13px; }
+    .facet-btn.active { background:#6366f1; color:white; border-color:#6366f1; }
+    .pagination { display:flex; justify-content:center; gap:8px; margin-top:20px; flex-wrap:wrap; }
+    .pagination button { padding:8px 16px; background:#1e293b; border:1px solid #334155; border-radius:6px; color:white; cursor:pointer; }
+    .pagination button.active { background:#6366f1; border-color:#6366f1; }
+    mark { background:#fbbf24; color:#000; border-radius:3px; padding:0 3px; }
+    .no-results { text-align:center; padding:60px 20px; color:#64748b; }
+  </style>
+</head>
+<body>
+<header>
+  <h1>🎓 Student Search Portal</h1>
+  <p>Powered by Apache Solr + Flask</p>
+</header>
+<div class="search-box">
+  <div class="search-row">
+    <div class="input-wrap">
+      <input type="text" id="query" placeholder="Search by name, department..." oninput="handleInput()" onkeydown="handleKey(event)" autocomplete="off">
+      <div class="autocomplete-list" id="autocomplete" style="display:none"></div>
+    </div>
+    <button onclick="doSearch()">Search</button>
+  </div>
+  <div class="filters">
+    <select id="sort" onchange="doSearch()">
+      <option value="">Sort: Relevance</option>
+      <option value="gpa desc">GPA: High to Low</option>
+      <option value="gpa asc">GPA: Low to High</option>
+      <option value="age asc">Age: Youngest First</option>
+      <option value="semester desc">Semester: Highest First</option>
+    </select>
+    <select id="minGpa" onchange="doSearch()">
+      <option value="">Min GPA: Any</option>
+      <option value="3.5">3.5+</option>
+      <option value="3.0">3.0+</option>
+      <option value="2.5">2.5+</option>
+    </select>
+    <select id="rows" onchange="doSearch()">
+      <option value="5">Show: 5</option>
+      <option value="10" selected>Show: 10</option>
+    </select>
+  </div>
+</div>
+<div class="facets" id="facets"></div>
+<div class="stats" id="stats"></div>
+<div class="results" id="results"></div>
+<div class="pagination" id="pagination"></div>
+
+<script>
+  let currentPage = 0;
+  let activeDept = '';
+  let debounceTimer;
+  let acTimer;
+
+  function handleInput() {
+    clearTimeout(debounceTimer);
+    clearTimeout(acTimer);
+    debounceTimer = setTimeout(doSearch, 300);
+    acTimer = setTimeout(showAutocomplete, 200);
+  }
+
+  function handleKey(e) {
+    if (e.key === 'Escape') hideAutocomplete();
+    if (e.key === 'Enter') { hideAutocomplete(); doSearch(); }
+  }
+
+  async function showAutocomplete() {
+    const raw = document.getElementById('query').value.trim();
+    if (!raw || raw.length < 1) { hideAutocomplete(); return; }
+    const params = new URLSearchParams({ q: raw, rows: 5 });
+    try {
+      const res = await fetch(`/search?${params}`);
+      const data = await res.json();
+      const docs = data.response?.docs || [];
+      if (!docs.length) { hideAutocomplete(); return; }
+      const box = document.getElementById('autocomplete');
+      box.innerHTML = docs.map(d =>
+        `<div onclick="selectSuggestion('${d.name[0]}')">${d.name[0]} <span style="color:#64748b;font-size:12px">— ${d.department[0]}</span></div>`
+      ).join('');
+      box.style.display = 'block';
+    } catch { hideAutocomplete(); }
+  }
+
+  function selectSuggestion(name) {
+    document.getElementById('query').value = name;
+    hideAutocomplete();
+    doSearch();
+  }
+
+  function hideAutocomplete() {
+    document.getElementById('autocomplete').style.display = 'none';
+  }
+
+  document.addEventListener('click', function(e) {
+    if (!e.target.closest('.input-wrap')) hideAutocomplete();
+  });
+
+  async function doSearch(page = 0) {
+    currentPage = page;
+    const raw = document.getElementById('query').value.trim();
+    const q = raw || '*:*';
+    const sort = document.getElementById('sort').value;
+    const minGpa = document.getElementById('minGpa').value;
+    const rows = parseInt(document.getElementById('rows').value);
+    const start = page * rows;
+
+    const params = new URLSearchParams({ q, rows, start });
+    if (sort) params.append('sort', sort);
+    if (minGpa) params.append('fq', `gpa:[${minGpa} TO *]`);
+    if (activeDept) params.append('fq', `department:"${activeDept}"`);
+
+    try {
+      const res = await fetch(`/search?${params}`);
+      const data = await res.json();
+      renderResults(data, rows);
+      renderFacets(data.facet_counts?.facet_fields?.department || []);
+    } catch(e) {
+      document.getElementById('results').innerHTML = `<div class="no-results"><h2>❌ Error connecting to server</h2></div>`;
+    }
+  }
+
+  function renderResults(data, rows) {
+    const docs = data.response.docs;
+    const total = data.response.numFound;
+    const hl = data.highlighting || {};
+    document.getElementById('stats').innerText = `Found ${total} student(s)`;
+    if (!docs.length) {
+      document.getElementById('results').innerHTML = `<div class="no-results"><h2>😕 No results found</h2></div>`;
+      document.getElementById('pagination').innerHTML = '';
+      return;
+    }
+    document.getElementById('results').innerHTML = docs.map(d => {
+      const hlName = hl[d.id]?.name?.[0] || (Array.isArray(d.name) ? d.name[0] : d.name);
+      const dept = Array.isArray(d.department) ? d.department[0] : d.department;
+      const age = Array.isArray(d.age) ? d.age[0] : d.age;
+      const sem = Array.isArray(d.semester) ? d.semester[0] : d.semester;
+      const gpa = parseFloat(Array.isArray(d.gpa) ? d.gpa[0] : d.gpa);
+      const badge = gpa >= 3.5 ? '' : gpa >= 3.0 ? 'mid' : 'low';
+      return `<div class="card">
+        <div class="card-top">
+          <h2>${hlName}</h2>
+          <span class="gpa-badge ${badge}">GPA: ${gpa}</span>
+        </div>
+        <div class="card-info">
+          <span class="dept-tag">📚 ${dept}</span>
+          <span>🎂 Age: ${age}</span>
+          <span>📅 Semester: ${sem}</span>
+        </div>
+      </div>`;
+    }).join('');
+    renderPagination(total, rows);
+  }
+
+  function renderFacets(facetData) {
+    const facets = [];
+    for (let i = 0; i < facetData.length; i += 2)
+      facets.push({ name: facetData[i], count: facetData[i+1] });
+    document.getElementById('facets').innerHTML =
+      `<span style="color:#64748b;font-size:13px">Filter:</span>
+       <button class="facet-btn ${!activeDept?'active':''}" onclick="setDept('')">All</button>` +
+      facets.map(f => `<button class="facet-btn ${activeDept===f.name?'active':''}" onclick="setDept('${f.name}')">${f.name} (${f.count})</button>`).join('');
+  }
+
+  function setDept(dept) { activeDept = dept; doSearch(0); }
+
+  function renderPagination(total, rows) {
+    const pages = Math.ceil(total / rows);
+    if (pages <= 1) { document.getElementById('pagination').innerHTML = ''; return; }
+    let html = '';
+    if (currentPage > 0) html += `<button onclick="doSearch(${currentPage-1})">← Prev</button>`;
+    for (let i = 0; i < pages; i++)
+      html += `<button class="${i===currentPage?'active':''}" onclick="doSearch(${i})">${i+1}</button>`;
+    if (currentPage < pages-1) html += `<button onclick="doSearch(${currentPage+1})">Next →</button>`;
+    document.getElementById('pagination').innerHTML = html;
+  }
+
+  doSearch();
+</script>
+</body>
+</html>
